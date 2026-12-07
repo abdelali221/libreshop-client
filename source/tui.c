@@ -5,7 +5,6 @@
 #include <wiiuse/wpad.h>
 #include <time.h>
 #include <math.h>
-#include "pngu.h"
 
 // needed for MIN
 #include <sys/param.h>
@@ -169,7 +168,7 @@ void progress_bar(int percent, int line) {
     for (int i = 0; i < (3 - WINYL_INTLEN(percent)); i++) {
         printf(" ");
     }
-    printf("%d%% ", percent);
+    printf("%d", percent);
 }
 
 void download_app(const char* appname, const char* _hostname, json_t* app, char* user_agent) {
@@ -324,36 +323,6 @@ void download_app(const char* appname, const char* _hostname, json_t* app, char*
     free(hostname);
 }
 
-s32 draw_icon(void* png_ptr) {
-	IMGCTX ctx = NULL;
-	PNGUPROP imgProp;
-
-	s32 ret;
-
-	ctx = PNGU_SelectImageFromBuffer(png_ptr);
-	if (!ctx) {
-		ret = -1;
-		goto out;
-	}
-
-	ret = PNGU_GetImageProperties(ctx, &imgProp);
-	if (ret != PNGU_OK) {
-		ret = -1;
-		goto out;
-	}
-
-	PNGU_DECODE_TO_COORDS_YCbYCr(ctx, 550-imgProp.imgWidth,140-imgProp.imgHeight, imgProp.imgWidth, imgProp.imgHeight, 640, 576, VIDEO_GetNextFramebuffer());
-
-	ret = 0;
-
-out:
-	if (ctx) {
-		PNGU_ReleaseImageContext(ctx);
-	}
-
-	return ret;
-}
-
 void app_info(json_t* config, const char* hostname, json_t* app, char* user_agent) {
     char* name = strdup(json_string_value(json_object_get(app, "name")));
     const char* version = json_string_value(json_object_get(app, "version"));
@@ -411,35 +380,6 @@ void app_info(json_t* config, const char* hostname, json_t* app, char* user_agen
             lines++;
         }
     }
-    clear_screen();
-    print_topbar(name);
-
-    printf("\n\n\n     Getting icon...Please wait");
-
-    json_t* icon = json_object_get(json_object_get(app, "assets"), "icon");
-    char* fullurl = strdup(json_string_value(json_object_get(icon, "url")));
-    
-    struct yuarel url_info;
-    yuarel_parse(&url_info, fullurl);
-
-    winyl w_dl = winyl_open(url_info.host, url_info.port == 0 ? 80 : url_info.port);
-    winyl_response w_dl_res = winyl_request(&w_dl, url_info.path, WINYL_REQUEST_SLASH | WINYL_REQUEST_GET_SOCKET);
-    
-    free(fullurl);
-    int icon_sz = json_integer_value(json_object_get(icon, "size"));
-    uint8_t* icon_buff = calloc(icon_sz + 1, 1);
-    
-    char buf[512];
-    int received = 0;
-    int current = 0;
-    
-    while ((received = net_recv(w_dl_res.socket, buf, 512, 0)) > 0) {
-        memcpy(&icon_buff[current], buf, received);
-        current += received;
-    }
-
-    winyl_response_close(&w_dl_res);
-    winyl_close(&w_dl);    
 
     int index = 0;
     int offset = 0;
@@ -458,7 +398,7 @@ void app_info(json_t* config, const char* hostname, json_t* app, char* user_agen
         }
 
         print_bottombar(lines, offset, printable - 1, "A to download, B for back, HOME (Start) to exit", 0);
-        draw_icon(icon_buff);
+
         int ret = process_inputs(lines, &offset, &index, 1);
         if (ret == 2) break;
         else if (ret == -1) {
@@ -471,7 +411,6 @@ void app_info(json_t* config, const char* hostname, json_t* app, char* user_agen
         }
     }
 
-    free(icon_buff);
     free(name);
     fclose(temp);
 }
