@@ -1,0 +1,91 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <string.h>
+
+#include "dl.h"
+
+#include <curl/curl.h>
+
+CURL *curl;
+
+void (*chunk_callback)(void* data) = NULL;
+
+
+size_t write_chunk_to_mem(void* data, size_t size, size_t nmemb, void* usrdata) {
+	response* ptr = (response*)usrdata;
+
+	char* new_block = calloc(ptr->sz + nmemb, 1);
+	if(!new_block) {
+		printf("\nFailed to realloc!! | nmemb = %d , ptr->sz = 0x%x", nmemb, ptr->sz);
+		return 0;
+	}
+
+	memcpy(new_block, ptr->str, ptr->sz);
+	free(ptr->str);
+	memcpy(&new_block[ptr->sz], data, nmemb);
+
+	ptr->sz += nmemb;
+	ptr->str = new_block;
+
+	return nmemb;
+}
+
+size_t write_chunk_to_file(void* data, size_t size, size_t nmemb, void* usrdata) {
+	response_fd* ptr = (response_fd*)usrdata;
+	if(!ptr->fd) return 0;
+
+	fwrite(data, nmemb, 1, ptr->fd);
+	ptr->sz += nmemb;
+
+	if(chunk_callback) {
+		chunk_callback(usrdata);
+	}
+
+	return nmemb;
+}
+
+int dl_init() {
+    int ret = 0;
+
+	curl = curl_easy_init();
+	if(!curl) {
+		ret = -1;
+		goto exit;
+	}
+
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, false);
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, false);
+
+exit:
+    return ret;
+}
+
+void dl_set_file_chunk_cb(void (*cb)(void* data)) {
+	chunk_callback = cb;
+}
+
+void dl_deinit() {
+	curl_easy_cleanup(curl);
+}
+
+int dl_download_from_url_to_mem(const char* url, response* data) {
+	data->str = malloc(1);
+	data->sz = 0;
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_chunk_to_mem);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)data);
+	curl_easy_setopt(curl, CURLOPT_URL, url);
+	CURLcode ret = curl_easy_perform(curl);
+	
+	return ret;
+}
+
+int dl_download_from_url_to_file(const char* url, response_fd* data) {
+	data->sz = 0;
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_chunk_to_file);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)data);
+	curl_easy_setopt(curl, CURLOPT_URL, url);
+	CURLcode ret = curl_easy_perform(curl);
+	
+	return ret;
+}
