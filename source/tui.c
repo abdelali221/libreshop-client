@@ -5,16 +5,19 @@
 #include <wiiuse/wpad.h>
 #include <time.h>
 #include <math.h>
+#include <unistd.h>
+#include "pngu.h"
+
+#include "dl.h"
+
+#define INTLEN(x) ({int r = 1; int v = x; while(v > 9) { r++; v /= 10; }; r;})
+
 
 // needed for MIN
 #include <sys/param.h>
 
 #include <jansson.h>
-#include <yuarel.h>
 #include <zip.h>
-
-#include <winyl/winyl.h>
-#include <winyl/request.h>
 
 #include "debug.h"
 #include "config.h"
@@ -129,7 +132,7 @@ void print_bottombar(int limit, int offset, int file, char* bottom, int noscroll
     int start = offset + 1;
     int end = offset + MIN(25 - OVERSCAN_Y_TIMES_2, limit);
    
-    int linelen =    8   + WINYL_INTLEN(start) + 1 + WINYL_INTLEN(end) + 4  + WINYL_INTLEN(limit) +  1 ;
+    int linelen =    8   + INTLEN(start) + 1 + INTLEN(end) + 4  + INTLEN(limit) +  1 ;
     /*            showing                        -                       of                         nul */
     if (noscroll) linelen = 1;
     char* wholeline = malloc(linelen);
@@ -165,13 +168,21 @@ void progress_bar(int percent, int line) {
     printf("%s", buf);
 
     printf("\x1b[2B\x1b[4D");
-    for (int i = 0; i < (3 - WINYL_INTLEN(percent)); i++) {
+    for (int i = 0; i < (3 - INTLEN(percent)); i++) {
         printf(" ");
     }
-    printf("%d", percent);
+    printf("%d%% ", percent);
 }
 
-void download_app(const char* appname, const char* _hostname, json_t* app, char* user_agent) {
+float total_bar = 0;
+
+void download_bar(void* data) {
+    response_fd* res = data;
+    float percent = (res->sz / total_bar) * 100;
+    progress_bar(percent, 14);
+}
+
+void download_app(const char* appname, const char* _hostname, json_t* app) {
     json_t* archive = json_object_get(json_object_get(app, "assets"), "archive");
 
     char* title = malloc(12 + strlen(appname) + 1);
@@ -191,31 +202,21 @@ void download_app(const char* appname, const char* _hostname, json_t* app, char*
 
     print_bottombar(0, 0, 24, "Please wait until the bars finish.", 1);
 
-    char* fullurl = strdup(json_string_value(json_object_get(archive, "url")));
-    struct yuarel url_info;
-    yuarel_parse(&url_info, fullurl);
-
-    winyl w_dl = winyl_open(url_info.host, url_info.port == 0 ? 80 : url_info.port);
-    winyl_response w_dl_res = winyl_request(&w_dl, url_info.path, WINYL_REQUEST_SLASH | WINYL_REQUEST_GET_SOCKET);
-    free(fullurl);
-
-    FILE* fp = fopen(APPS_DIR "/temp.zip", "w+");
-    char buf[512];
-    int received = 0;
-    int current = 0;
-    float total = json_integer_value(json_object_get(archive, "size")) / 100;
-    while ((received = net_recv(w_dl_res.socket, buf, 512, 0)) > 0) {
-        current += received;
-        int percent = current / total;
-        
-        progress_bar(percent, 14);
-
-        fwrite(buf, 1, received, fp);
+    FILE* fp = fopen(APPS_DIR "/temp.zip", "wb+");
+    if(!fp) {
+        printf("\nError opening file!\n");
+        sleep(3);
     }
-    fseek(fp, 0, SEEK_SET);
+    response_fd data;
+    data.fd = fp;
 
-    winyl_response_close(&w_dl_res);
-    winyl_close(&w_dl);
+    char* zip_url = strdup(json_string_value(json_object_get(archive, "url")));
+
+    total_bar = json_integer_value(json_object_get(archive, "size"));
+    dl_set_file_chunk_cb(download_bar);
+    dl_download_from_url_to_file(zip_url, &data);
+    dl_set_file_chunk_cb(NULL);
+    fseek(fp, 0, SEEK_SET);
 
     printf("\x1b[9;0H");
     for (int i = 0; i < 9; i++) {
@@ -227,7 +228,7 @@ void download_app(const char* appname, const char* _hostname, json_t* app, char*
     }
     
     zip_error_t error;
-    zip_t* zip = zip_open_from_source(zip_source_filep_create(fp, 0, received, &error), 0, &error);
+    zip_t* zip = zip_open_from_source(zip_source_filep_create(fp, 0, data.sz, &error), 0, &error);
 
     zip_file_t* file;
     zip_stat_t stat;
@@ -287,8 +288,9 @@ void download_app(const char* appname, const char* _hostname, json_t* app, char*
         int bufsize = 1024;
         char buf[bufsize];
         
-        current = 0;
+        int current = 0;
         float total = stat.size;
+        int received = 0;
         
         file = zip_fopen_index(zip, i, 0);
         while ((received = zip_fread(file, buf, bufsize)) > 0) {
@@ -323,7 +325,37 @@ void download_app(const char* appname, const char* _hostname, json_t* app, char*
     free(hostname);
 }
 
-void app_info(json_t* config, const char* hostname, json_t* app, char* user_agent) {
+s32 draw_icon(void* png_ptr) {
+	IMGCTX ctx = NULL;
+	PNGUPROP imgProp;
+
+	s32 ret;
+
+	ctx = PNGU_SelectImageFromBuffer(png_ptr);
+	if (!ctx) {
+		ret = -1;
+		goto out;
+	}
+
+	ret = PNGU_GetImageProperties(ctx, &imgProp);
+	if (ret != PNGU_OK) {
+		ret = -1;
+		goto out;
+	}
+
+	PNGU_DECODE_TO_COORDS_YCbYCr(ctx, 550-imgProp.imgWidth,140-imgProp.imgHeight, imgProp.imgWidth, imgProp.imgHeight, 640, 576, VIDEO_GetNextFramebuffer());
+
+	ret = 0;
+
+out:
+	if (ctx) {
+		PNGU_ReleaseImageContext(ctx);
+	}
+
+	return ret;
+}
+
+void app_info(json_t* config, const char* hostname, json_t* app) {
     char* name = strdup(json_string_value(json_object_get(app, "name")));
     const char* version = json_string_value(json_object_get(app, "version"));
     const char* authors = json_string_value(json_object_get(app, "author"));
@@ -380,6 +412,17 @@ void app_info(json_t* config, const char* hostname, json_t* app, char* user_agen
             lines++;
         }
     }
+    clear_screen();
+    print_topbar(name);
+
+    printf("\n\n\n     Getting icon...Please wait");
+
+    json_t* icon = json_object_get(json_object_get(app, "assets"), "icon");
+    char* icon_url = strdup(json_string_value(json_object_get(icon, "url")));
+    response data;
+    dl_download_from_url_to_mem(icon_url, &data);
+    free(icon_url);
+    uint8_t* icon_buff = (uint8_t*)data.str;
 
     int index = 0;
     int offset = 0;
@@ -398,7 +441,7 @@ void app_info(json_t* config, const char* hostname, json_t* app, char* user_agen
         }
 
         print_bottombar(lines, offset, printable - 1, "A to download, B for back, HOME (Start) to exit", 0);
-
+        draw_icon(icon_buff);
         int ret = process_inputs(lines, &offset, &index, 1);
         if (ret == 2) break;
         else if (ret == -1) {
@@ -407,15 +450,16 @@ void app_info(json_t* config, const char* hostname, json_t* app, char* user_agen
             exit(0);
         }
         else if (ret == 1) {
-            download_app(name, hostname, app, user_agent);
+            download_app(name, hostname, app);
         }
     }
 
+    free(icon_buff);
     free(name);
     fclose(temp);
 }
 
-void surf_category(json_t* config, const char* hostname, const char* name, json_t* category, char* user_agent) {
+void surf_category(json_t* config, const char* hostname, const char* name, json_t* category) {
     const char* categoryname = json_string_value(json_object_get(category, "display_name"));
     const char* catslug = json_string_value(json_object_get(category, "name"));
 
@@ -452,14 +496,14 @@ void surf_category(json_t* config, const char* hostname, const char* name, json_
             exit(0);
         }
         else if (ret == 1) {
-            app_info(config, hostname, json_array_get(apps, index), user_agent);
+            app_info(config, hostname, json_array_get(apps, index));
         }
     }
 
     free(title);
 }
 
-void surf_repository(json_t* config, const char* hostname, char* user_agent) {
+void surf_repository(json_t* config, const char* hostname) {
     json_t* repos = json_object_get(config, "repos");
     json_t* repo = json_object_get(repos, hostname);
     json_t* information = json_object_get(repo, "information");
@@ -495,7 +539,7 @@ void surf_repository(json_t* config, const char* hostname, char* user_agent) {
             exit(0);
         }
         else if (ret == 1) {
-            surf_category(config, hostname, name, json_array_get(categories, index), user_agent);
+            surf_category(config, hostname, name, json_array_get(categories, index));
         }
     }
     free(title);
@@ -533,7 +577,7 @@ void open_settings() {
     }
 }
 
-void start_tui(json_t* config, char* user_agent) {
+void start_tui(json_t* config) {
     json_t* repositories = json_object_get(config, "repositories");
     int reposamount = json_array_size(repositories);
     json_t* repos = json_object_get(config, "repos");
@@ -564,7 +608,7 @@ void start_tui(json_t* config, char* user_agent) {
         if (ret == -1) break;
         else if (ret == 1) {
             const char* hostname = json_string_value(json_array_get(repositories, index));
-            surf_repository(config, hostname, user_agent);
+            surf_repository(config, hostname);
         }
         else if (ret == 3) {
             open_settings();
